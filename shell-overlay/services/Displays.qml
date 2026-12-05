@@ -82,7 +82,7 @@ Singleton {
             probeProc.running = true;
     }
 
-    // Hardware-agnostic damped scroll handler (1 notch = 120, 220ms step cooldown)
+    // Hardware-agnostic damped scroll handler (threshold = 240, 600ms step cooldown, instant switch)
     function handleScroll(deltaY: real): void {
         if (!hasMultiple || deltaY === 0 || scrollCooldownTimer.running)
             return;
@@ -91,7 +91,7 @@ Singleton {
             scrollAccum = 0;
 
         scrollAccum += deltaY;
-        if (Math.abs(scrollAccum) >= 120) {
+        if (Math.abs(scrollAccum) >= 240) {
             const step = scrollAccum > 0 ? -1 : 1;
             scrollAccum = 0;
             scrollCooldownTimer.restart();
@@ -99,33 +99,23 @@ Singleton {
         }
     }
 
-    // Immediate apply (used by clicks)
+    // Immediate apply (0ms delay for both clicks and scroll steps)
     function setMode(mode: string): void {
         if (!hasMultiple)
             return;
 
-        scrollApplyTimer.stop();
         pendingMode = "";
         currentMode = mode;
         if (mode !== activeMode)
             applyMode(mode);
     }
 
-    // Debounced 800ms apply (used by wheel scrolling)
     function cycleMode(step: int): void {
         if (!hasMultiple)
             return;
         const idx = modes.indexOf(currentMode);
         const next = ((idx < 0 ? 0 : idx) + step + modes.length) % modes.length;
-        const target = modes[next];
-        currentMode = target;
-        if (target === activeMode) {
-            pendingMode = "";
-            scrollApplyTimer.stop();
-        } else {
-            pendingMode = target;
-            scrollApplyTimer.restart();
-        }
+        setMode(modes[next]);
     }
 
     function applyMode(mode: string): void {
@@ -217,7 +207,7 @@ Singleton {
 
     Timer {
         id: scrollCooldownTimer
-        interval: 350
+        interval: 600
         repeat: false
     }
 
