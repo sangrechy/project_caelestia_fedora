@@ -151,7 +151,8 @@ StyledRect {
                     roleValue: "display"
                     delegate: EntryWrapper {
                         MaterialIcon {
-                            animate: true
+                            animate: false
+                            visible: Displays.hasMultiple
                             text: Displays.modeIcon
                             color: root.colour
                             fontStyle: Tokens.font.icon.medium
@@ -177,8 +178,8 @@ StyledRect {
         Layout.bottomMargin: Math.round(bottomGap)
         Layout.alignment: Qt.AlignHCenter
 
-        implicitWidth: item?.implicitWidth ?? 0
-        implicitHeight: item?.implicitHeight ?? 0
+        implicitWidth: present ? (item?.implicitWidth ?? 0) : 0
+        implicitHeight: present ? (item?.implicitHeight ?? 0) : 0
 
         children: item
 
