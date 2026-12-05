@@ -23,19 +23,7 @@
 ------------------
 
 -- See https://wiki.hypr.land/configuring/core/monitors/
--- Example: force a specific refresh rate on an external monitor:
--- hl.monitor({
---     output   = "HDMI-A-1",
---     mode     = "1920x1080@75",
---     position = "auto",
---     scale    = 1,
--- })
-hl.monitor({
-    output   = "",
-    mode     = "preferred",
-    position = "auto",
-    scale    = "auto",
-})
+require("monitors")
 
 
 ---------------------
@@ -291,7 +279,12 @@ hl.bind(mainMod .. " + Return",    hl.dsp.exec_cmd(terminal))
 hl.bind(mainMod .. " + Space",     hl.dsp.exec_cmd("caelestia shell drawers toggle launcher"))
 hl.bind(mainMod .. " + D",         hl.dsp.exec_cmd("caelestia shell drawers toggle dashboard"))
 hl.bind(mainMod .. " + X",         hl.dsp.exec_cmd("caelestia shell drawers toggle session"))
+hl.bind(mainMod .. " + SHIFT + P", hl.dsp.exec_cmd("~/.config/hypr/display-mode.sh"))
 hl.bind(mainMod .. " + SHIFT + E", hl.dsp.exec_cmd("hyprctl dispatch exit"))
+
+-- Automatic laptop lid switch (close -> external only, open -> extend)
+hl.bind("switch:on:Lid Switch",  hl.dsp.exec_cmd("~/.config/hypr/lid-switch.sh close"), { locked = true })
+hl.bind("switch:off:Lid Switch", hl.dsp.exec_cmd("~/.config/hypr/lid-switch.sh open"),  { locked = true })
 
 -- Example binds, see https://wiki.hypr.land/configuring/core/binds/ for more
 hl.bind(mainMod .. " + Q", hl.dsp.exec_cmd(terminal))

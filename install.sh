@@ -95,6 +95,19 @@ info "Applying configurations to ~/.config/hypr and ~/.config/caelestia..."
 mkdir -p "${HOME}/.config/hypr" "${HOME}/.config/caelestia" "${HOME}/Pictures/Wallpapers"
 
 cp -f "${SCRIPT_DIR}/configs/hypr/hyprland.lua" "${HOME}/.config/hypr/hyprland.lua"
+if [[ ! -f "${HOME}/.config/hypr/monitors.lua" ]]; then
+    cp "${SCRIPT_DIR}/configs/hypr/monitors.lua" "${HOME}/.config/hypr/monitors.lua"
+fi
+cp -f "${SCRIPT_DIR}/configs/hypr/lid-switch.sh" "${HOME}/.config/hypr/lid-switch.sh"
+cp -f "${SCRIPT_DIR}/configs/hypr/display-mode.sh" "${HOME}/.config/hypr/display-mode.sh"
+chmod +x "${HOME}/.config/hypr/lid-switch.sh" "${HOME}/.config/hypr/display-mode.sh"
+
+# Apply Caelestia Shell display status icon + popout overlay (non-destructive user override)
+if [[ -d /etc/xdg/quickshell/caelestia && -d "${SCRIPT_DIR}/shell-overlay" ]]; then
+    mkdir -p "${HOME}/.config/quickshell"
+    cp -a /etc/xdg/quickshell/caelestia "${HOME}/.config/quickshell/"
+    cp -rf "${SCRIPT_DIR}/shell-overlay/." "${HOME}/.config/quickshell/caelestia/"
+fi
 
 if [[ ! -f "${HOME}/.config/caelestia/shell.json" ]]; then
     cp "${SCRIPT_DIR}/configs/caelestia/shell.json" "${HOME}/.config/caelestia/shell.json"
