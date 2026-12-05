@@ -217,13 +217,13 @@ Singleton {
 
     Timer {
         id: scrollCooldownTimer
-        interval: 260
+        interval: 350
         repeat: false
     }
 
     Timer {
         id: scrollApplyTimer
-        interval: 1200
+        interval: 450
         repeat: false
         onTriggered: {
             if (root.pendingMode.length > 0 && root.pendingMode !== root.activeMode) {
