@@ -2,6 +2,7 @@ pragma Singleton
 
 import QtQuick
 import Quickshell
+import Quickshell.Hyprland
 import Quickshell.Io
 import Caelestia.I18n
 import qs.services
@@ -14,8 +15,6 @@ Singleton {
     property string primaryName: ""
     property string secondaryName: ""
     property bool primaryIsLaptop: false
-    property string primaryBestMode: "preferred"
-    property string secondaryBestMode: "preferred"
     property bool primaryDisabled: false
     property bool secondaryDisabled: false
     property bool hasMultiple: primaryName.length > 0 && secondaryName.length > 0
@@ -26,6 +25,7 @@ Singleton {
     property string pendingMode: ""
     readonly property bool switching: pendingMode.length > 0 && pendingMode !== activeMode
 
+    property var bestModesByOutput: ({})
     property real scrollAccum: 0
 
     readonly property string modeLabel: {
@@ -56,10 +56,10 @@ Singleton {
 
     function pickBestMode(availableModes: var): string {
         if (!availableModes || !availableModes.length)
-            return "preferred";
+            return "";
         let bestPixels = -1;
         let bestHz = -1;
-        let bestStr = "preferred";
+        let bestStr = "";
         for (let i = 0; i < availableModes.length; i++) {
             const match = /^(\d+)x(\d+)@([0-9.]+)Hz$/.exec(availableModes[i]);
             if (!match)
@@ -77,12 +77,17 @@ Singleton {
         return bestStr;
     }
 
+    function bestModeFor(name: string): string {
+        return bestModesByOutput[name] || "preferred";
+    }
+
     function refresh(): void {
         if (!probeProc.running)
             probeProc.running = true;
     }
 
-    // Hardware-agnostic damped scroll handler (threshold = 240, 600ms step cooldown, instant switch)
+    // Standard 1-notch (120) accumulator + 250ms step cooldown:
+    // works identically on clicky mice (1 notch = 1 step) and fast touchpads.
     function handleScroll(deltaY: real): void {
         if (!hasMultiple || deltaY === 0 || scrollCooldownTimer.running)
             return;
@@ -91,7 +96,7 @@ Singleton {
             scrollAccum = 0;
 
         scrollAccum += deltaY;
-        if (Math.abs(scrollAccum) >= 240) {
+        if (Math.abs(scrollAccum) >= 120) {
             const step = scrollAccum > 0 ? -1 : 1;
             scrollAccum = 0;
             scrollCooldownTimer.restart();
@@ -99,23 +104,34 @@ Singleton {
         }
     }
 
-    // Immediate apply (0ms delay for both clicks and scroll steps)
+    // Click: instant (0ms) switch
     function setMode(mode: string): void {
         if (!hasMultiple)
             return;
 
+        scrollApplyTimer.stop();
         pendingMode = "";
         currentMode = mode;
         if (mode !== activeMode)
             applyMode(mode);
     }
 
+    // Scroll: moves highlight immediately, applies 400ms after last scroll step
+    // so scrolling past intermediate options never blinks the monitors.
     function cycleMode(step: int): void {
         if (!hasMultiple)
             return;
         const idx = modes.indexOf(currentMode);
         const next = ((idx < 0 ? 0 : idx) + step + modes.length) % modes.length;
-        setMode(modes[next]);
+        const target = modes[next];
+        currentMode = target;
+        if (target === activeMode) {
+            pendingMode = "";
+            scrollApplyTimer.stop();
+        } else {
+            pendingMode = target;
+            scrollApplyTimer.restart();
+        }
     }
 
     function applyMode(mode: string): void {
@@ -123,82 +139,64 @@ Singleton {
             return;
 
         activeMode = mode;
-        const primaryScale = primaryIsLaptop ? '"auto"' : "1";
-        const primaryScaleClassic = primaryIsLaptop ? "auto" : "1";
+        const pMode = bestModeFor(primaryName);
+        const sMode = bestModeFor(secondaryName);
+        const pScaleLua = primaryIsLaptop ? '"auto"' : "1";
+        const pScaleClassic = primaryIsLaptop ? "auto" : "1";
+        const msgs = [];
 
         if (Hypr.usingLua) {
-            let lua = "-- Managed display layout (auto-updated by Caelestia Displays)\n";
             switch (mode) {
             case "secondary":
-                lua += `hl.monitor({ output = "${secondaryName}", mode = "${secondaryBestMode}", position = "auto", scale = 1 })\n`;
-                lua += `hl.monitor({ output = "${primaryName}", disabled = true })\n`;
+                if (secondaryDisabled)
+                    msgs.push(`eval hl.monitor({ output = "${secondaryName}", mode = "${sMode}", position = "auto", scale = 1, disabled = false, mirror = "" })`);
+                msgs.push(`eval hl.monitor({ output = "${primaryName}", disabled = true })`);
                 break;
             case "primary":
-                lua += `hl.monitor({ output = "${primaryName}", mode = "${primaryBestMode}", position = "0x0", scale = ${primaryScale} })\n`;
-                lua += `hl.monitor({ output = "${secondaryName}", disabled = true })\n`;
+                if (primaryDisabled)
+                    msgs.push(`eval hl.monitor({ output = "${primaryName}", mode = "${pMode}", position = "0x0", scale = ${pScaleLua}, disabled = false, mirror = "" })`);
+                msgs.push(`eval hl.monitor({ output = "${secondaryName}", disabled = true })`);
                 break;
             case "mirror":
-                lua += `hl.monitor({ output = "${primaryName}", mode = "${primaryBestMode}", position = "0x0", scale = ${primaryScale} })\n`;
-                lua += `hl.monitor({ output = "${secondaryName}", mode = "${secondaryBestMode}", position = "auto", scale = 1, mirror = "${primaryName}" })\n`;
+                if (primaryDisabled)
+                    msgs.push(`eval hl.monitor({ output = "${primaryName}", mode = "${pMode}", position = "0x0", scale = ${pScaleLua}, disabled = false, mirror = "" })`);
+                msgs.push(`eval hl.monitor({ output = "${secondaryName}", mode = "${sMode}", position = "auto", scale = 1, disabled = false, mirror = "${primaryName}" })`);
                 break;
             case "extend":
             default:
-                lua += `hl.monitor({ output = "${primaryName}", mode = "${primaryBestMode}", position = "0x0", scale = ${primaryScale} })\n`;
-                lua += `hl.monitor({ output = "${secondaryName}", mode = "${secondaryBestMode}", position = "auto", scale = 1 })\n`;
+                if (primaryDisabled)
+                    msgs.push(`eval hl.monitor({ output = "${primaryName}", mode = "${pMode}", position = "0x0", scale = ${pScaleLua}, disabled = false, mirror = "" })`);
+                msgs.push(`eval hl.monitor({ output = "${secondaryName}", mode = "${sMode}", position = "auto", scale = 1, disabled = false, mirror = "" })`);
                 break;
-            }
-            lua += `hl.monitor({ output = "", mode = "preferred", position = "auto", scale = "auto" })\n`;
-
-            const needReenable = (mode !== "secondary" && primaryDisabled) || (mode !== "primary" && secondaryDisabled);
-            let liveEval = "";
-            if (!needReenable) {
-                if (mode === "extend")
-                    liveEval = `hl.monitor({ output = "${secondaryName}", mode = "${secondaryBestMode}", position = "auto", scale = 1, mirror = "" })`;
-                else if (mode === "mirror")
-                    liveEval = `hl.monitor({ output = "${secondaryName}", mode = "${secondaryBestMode}", position = "auto", scale = 1, mirror = "${primaryName}" })`;
-                else if (mode === "primary")
-                    liveEval = `hl.monitor({ output = "${secondaryName}", disabled = true })`;
-                else if (mode === "secondary")
-                    liveEval = `hl.monitor({ output = "${primaryName}", disabled = true })`;
-            }
-
-            if (liveEval.length > 0) {
-                Quickshell.execDetached([
-                    "sh",
-                    "-c",
-                    `[ -f "$HOME/.config/hypr/monitors.lua" ] && printf '%s' "$1" > "$HOME/.config/hypr/monitors.lua"; hyprctl eval "$2"`,
-                    "_",
-                    lua,
-                    liveEval
-                ]);
-            } else {
-                Quickshell.execDetached([
-                    "sh",
-                    "-c",
-                    `if [ -f "$HOME/.config/hypr/monitors.lua" ]; then printf '%s' "$1" > "$HOME/.config/hypr/monitors.lua" && hyprctl reload; else hyprctl eval "$1"; fi`,
-                    "_",
-                    lua
-                ]);
             }
         } else {
-            let cmd = "";
             switch (mode) {
             case "secondary":
-                cmd = `hyprctl keyword monitor "${secondaryName},${secondaryBestMode},auto,1" && hyprctl keyword monitor "${primaryName},disable"`;
+                if (secondaryDisabled)
+                    msgs.push(`keyword monitor ${secondaryName},${sMode},auto,1`);
+                msgs.push(`keyword monitor ${primaryName},disable`);
                 break;
             case "primary":
-                cmd = `hyprctl keyword monitor "${primaryName},${primaryBestMode},0x0,${primaryScaleClassic}" && hyprctl keyword monitor "${secondaryName},disable"`;
+                if (primaryDisabled)
+                    msgs.push(`keyword monitor ${primaryName},${pMode},0x0,${pScaleClassic}`);
+                msgs.push(`keyword monitor ${secondaryName},disable`);
                 break;
             case "mirror":
-                cmd = `hyprctl keyword monitor "${primaryName},${primaryBestMode},0x0,${primaryScaleClassic}" && hyprctl keyword monitor "${secondaryName},${secondaryBestMode},auto,1,mirror,${primaryName}"`;
+                if (primaryDisabled)
+                    msgs.push(`keyword monitor ${primaryName},${pMode},0x0,${pScaleClassic}`);
+                msgs.push(`keyword monitor ${secondaryName},${sMode},auto,1,mirror,${primaryName}`);
                 break;
             case "extend":
             default:
-                cmd = `hyprctl keyword monitor "${primaryName},${primaryBestMode},0x0,${primaryScaleClassic}" && hyprctl keyword monitor "${secondaryName},${secondaryBestMode},auto,1"`;
+                if (primaryDisabled)
+                    msgs.push(`keyword monitor ${primaryName},${pMode},0x0,${pScaleClassic}`);
+                msgs.push(`keyword monitor ${secondaryName},${sMode},auto,1`);
                 break;
             }
-            Quickshell.execDetached(["sh", "-c", cmd]);
         }
+
+        if (msgs.length > 0)
+            Hypr.extras.batchMessage(msgs);
 
         refreshTimer.restart();
     }
@@ -207,13 +205,13 @@ Singleton {
 
     Timer {
         id: scrollCooldownTimer
-        interval: 600
+        interval: 250
         repeat: false
     }
 
     Timer {
         id: scrollApplyTimer
-        interval: 450
+        interval: 400
         repeat: false
         onTriggered: {
             if (root.pendingMode.length > 0 && root.pendingMode !== root.activeMode) {
@@ -228,22 +226,23 @@ Singleton {
 
     Timer {
         id: refreshTimer
-        interval: 600
+        interval: 400
         repeat: false
         onTriggered: root.refresh()
     }
 
     Connections {
-        target: Hypr.monitors
-        function onValuesChanged(): void {
-            if (!scrollApplyTimer.running)
+        target: Hyprland
+        function onRawEvent(event: HyprlandEvent): void {
+            const n = event.name;
+            if (n === "monitoradded" || n === "monitoraddedv2" || n === "monitorremoved" || n === "monitorremovedv2" || n === "configreloaded")
                 refreshTimer.restart();
         }
     }
 
     Connections {
-        target: Hypr
-        function onConfigReloaded(): void {
+        target: Hypr.monitors
+        function onValuesChanged(): void {
             if (!scrollApplyTimer.running)
                 refreshTimer.restart();
         }
@@ -258,14 +257,21 @@ Singleton {
                     const raw = JSON.parse(text);
                     const list = raw.filter(m => m && m.name && !m.name.startsWith("FALLBACK") && !m.name.startsWith("HEADLESS"));
 
+                    const cache = Object.assign({}, root.bestModesByOutput);
+                    for (let i = 0; i < list.length; i++) {
+                        const best = root.pickBestMode(list[i].availableModes);
+                        if (best.length > 0)
+                            cache[list[i].name] = best;
+                    }
+                    root.bestModesByOutput = cache;
+
                     let primary = null;
                     let secondary = null;
                     let isLaptop = false;
 
                     for (let i = 0; i < list.length; i++) {
-                        const m = list[i];
-                        if (/^(eDP|LVDS|DSI)/i.test(m.name)) {
-                            primary = m;
+                        if (/^(eDP|LVDS|DSI)/i.test(list[i].name)) {
+                            primary = list[i];
                             isLaptop = true;
                             break;
                         }
@@ -286,10 +292,6 @@ Singleton {
                     root.primaryIsLaptop = isLaptop;
                     root.primaryDisabled = primary ? !!primary.disabled : false;
                     root.secondaryDisabled = secondary ? !!secondary.disabled : false;
-                    if (primary)
-                        root.primaryBestMode = root.pickBestMode(primary.availableModes);
-                    if (secondary)
-                        root.secondaryBestMode = root.pickBestMode(secondary.availableModes);
 
                     if (primary && secondary) {
                         let detected = "extend";
