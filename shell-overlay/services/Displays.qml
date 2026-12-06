@@ -188,6 +188,19 @@ Singleton {
         }
     }
 
+    // Catches physical plug/unplug even when Hyprland has the output disabled
+    // (Hyprland does not emit monitoradded for disabled outputs).
+    Process {
+        running: true
+        command: ["udevadm", "monitor", "--udev", "--subsystem-match=drm"]
+        stdout: SplitParser {
+            onRead: line => {
+                if (line.startsWith("UDEV"))
+                    refreshTimer.restart();
+            }
+        }
+    }
+
     Process {
         id: probeProc
         command: ["hyprctl", "monitors", "all", "-j"]
