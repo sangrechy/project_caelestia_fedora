@@ -81,7 +81,7 @@ ColumnLayout {
             const items = (ch.item as StatusIcons).items;
             const icon = items.childAt(items.width / 2, mapToItem(items, 0, y).y);
             if (icon?.name === "display" && Displays.hasMultiple) {
-                Displays.handleScroll(angleDelta.y);
+                Displays.step(angleDelta.y < 0 ? 1 : -1);
                 return;
             }
         }

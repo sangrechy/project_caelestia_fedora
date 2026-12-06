@@ -15,18 +15,15 @@ Singleton {
     property string primaryName: ""
     property string secondaryName: ""
     property bool primaryIsLaptop: false
-    property bool primaryDisabled: false
-    property bool secondaryDisabled: false
     property bool hasMultiple: primaryName.length > 0 && secondaryName.length > 0
 
-    // activeMode = actual Hyprland state; currentMode = UI highlight/preview
+    // activeMode = detected from Hyprland; requestedMode = what the user just picked
+    // (shown immediately while Hyprland catches up, cleared once detection agrees)
     property string activeMode: "extend"
-    property string currentMode: "extend"
-    property string pendingMode: ""
-    readonly property bool switching: pendingMode.length > 0 && pendingMode !== activeMode
+    property string requestedMode: ""
+    readonly property string currentMode: requestedMode || activeMode
 
     property var bestModesByOutput: ({})
-    property real scrollAccum: 0
 
     readonly property string modeLabel: {
         switch (currentMode) {
@@ -81,146 +78,87 @@ Singleton {
         return bestModesByOutput[name] || "preferred";
     }
 
+    function isMirror(m: var): bool {
+        return m.mirrorOf !== undefined && String(m.mirrorOf) !== "none" && String(m.mirrorOf) !== "-1";
+    }
+
     function refresh(): void {
         if (!probeProc.running)
             probeProc.running = true;
     }
 
-    // Standard 1-notch (120) accumulator + 250ms step cooldown:
-    // works identically on clicky mice (1 notch = 1 step) and fast touchpads.
-    function handleScroll(deltaY: real): void {
-        if (!hasMultiple || deltaY === 0 || scrollCooldownTimer.running)
+    // One option per call, clamped at both ends (no wrap), like Tabs.
+    // direction: 1 = next, -1 = previous. A short cooldown stops a fast touchpad
+    // from racing through every option.
+    function step(direction: int): void {
+        if (!hasMultiple || stepCooldown.running)
             return;
 
-        if ((scrollAccum > 0 && deltaY < 0) || (scrollAccum < 0 && deltaY > 0))
-            scrollAccum = 0;
+        const next = Math.max(0, Math.min(modes.length - 1, modes.indexOf(currentMode) + direction));
+        if (modes[next] === currentMode)
+            return;
 
-        scrollAccum += deltaY;
-        if (Math.abs(scrollAccum) >= 120) {
-            const step = scrollAccum > 0 ? -1 : 1;
-            scrollAccum = 0;
-            scrollCooldownTimer.restart();
-            cycleMode(step);
-        }
+        stepCooldown.restart();
+        setMode(modes[next]);
     }
 
-    // Click: instant (0ms) switch
+    // Applies instantly. Every call sends the full declarative rule set for the
+    // mode, so it does not depend on which mode was active before.
     function setMode(mode: string): void {
-        if (!hasMultiple)
+        if (!hasMultiple || mode === currentMode)
             return;
 
-        scrollApplyTimer.stop();
-        pendingMode = "";
-        currentMode = mode;
-        if (mode !== activeMode)
-            applyMode(mode);
-    }
-
-    // Scroll: moves highlight immediately, applies 400ms after last scroll step
-    // so scrolling past intermediate options never blinks the monitors.
-    function cycleMode(step: int): void {
-        if (!hasMultiple)
-            return;
-        const idx = modes.indexOf(currentMode);
-        const next = ((idx < 0 ? 0 : idx) + step + modes.length) % modes.length;
-        const target = modes[next];
-        currentMode = target;
-        if (target === activeMode) {
-            pendingMode = "";
-            scrollApplyTimer.stop();
-        } else {
-            pendingMode = target;
-            scrollApplyTimer.restart();
-        }
+        requestedMode = mode;
+        settleTimer.restart();
+        applyMode(mode);
     }
 
     function applyMode(mode: string): void {
-        if (!hasMultiple)
-            return;
-
-        activeMode = mode;
         const pMode = bestModeFor(primaryName);
         const sMode = bestModeFor(secondaryName);
-        const pScaleLua = primaryIsLaptop ? '"auto"' : "1";
-        const pScaleClassic = primaryIsLaptop ? "auto" : "1";
         const msgs = [];
 
+        // Enable what the mode needs first, then disable what it doesn't
         if (Hypr.usingLua) {
-            switch (mode) {
-            case "secondary":
-                if (secondaryDisabled)
-                    msgs.push(`eval hl.monitor({ output = "${secondaryName}", mode = "${sMode}", position = "auto", scale = 1, disabled = false, mirror = "" })`);
-                msgs.push(`eval hl.monitor({ output = "${primaryName}", disabled = true })`);
-                break;
-            case "primary":
-                if (primaryDisabled)
-                    msgs.push(`eval hl.monitor({ output = "${primaryName}", mode = "${pMode}", position = "0x0", scale = ${pScaleLua}, disabled = false, mirror = "" })`);
-                msgs.push(`eval hl.monitor({ output = "${secondaryName}", disabled = true })`);
-                break;
-            case "mirror":
-                if (primaryDisabled)
-                    msgs.push(`eval hl.monitor({ output = "${primaryName}", mode = "${pMode}", position = "0x0", scale = ${pScaleLua}, disabled = false, mirror = "" })`);
-                msgs.push(`eval hl.monitor({ output = "${secondaryName}", mode = "${sMode}", position = "auto", scale = 1, disabled = false, mirror = "${primaryName}" })`);
-                break;
-            case "extend":
-            default:
-                if (primaryDisabled)
-                    msgs.push(`eval hl.monitor({ output = "${primaryName}", mode = "${pMode}", position = "0x0", scale = ${pScaleLua}, disabled = false, mirror = "" })`);
-                msgs.push(`eval hl.monitor({ output = "${secondaryName}", mode = "${sMode}", position = "auto", scale = 1, disabled = false, mirror = "" })`);
-                break;
-            }
+            const pScale = primaryIsLaptop ? '"auto"' : "1";
+            const enableP = `eval hl.monitor({ output = "${primaryName}", mode = "${pMode}", position = "0x0", scale = ${pScale}, disabled = false, mirror = "" })`;
+            const enableS = `eval hl.monitor({ output = "${secondaryName}", mode = "${sMode}", position = "auto", scale = 1, disabled = false, mirror = "${mode === "mirror" ? primaryName : ""}" })`;
+            if (mode === "secondary")
+                msgs.push(enableS, `eval hl.monitor({ output = "${primaryName}", disabled = true })`);
+            else if (mode === "primary")
+                msgs.push(enableP, `eval hl.monitor({ output = "${secondaryName}", disabled = true })`);
+            else
+                msgs.push(enableP, enableS);
         } else {
-            switch (mode) {
-            case "secondary":
-                if (secondaryDisabled)
-                    msgs.push(`keyword monitor ${secondaryName},${sMode},auto,1`);
-                msgs.push(`keyword monitor ${primaryName},disable`);
-                break;
-            case "primary":
-                if (primaryDisabled)
-                    msgs.push(`keyword monitor ${primaryName},${pMode},0x0,${pScaleClassic}`);
-                msgs.push(`keyword monitor ${secondaryName},disable`);
-                break;
-            case "mirror":
-                if (primaryDisabled)
-                    msgs.push(`keyword monitor ${primaryName},${pMode},0x0,${pScaleClassic}`);
-                msgs.push(`keyword monitor ${secondaryName},${sMode},auto,1,mirror,${primaryName}`);
-                break;
-            case "extend":
-            default:
-                if (primaryDisabled)
-                    msgs.push(`keyword monitor ${primaryName},${pMode},0x0,${pScaleClassic}`);
-                msgs.push(`keyword monitor ${secondaryName},${sMode},auto,1`);
-                break;
-            }
+            const pScale = primaryIsLaptop ? "auto" : "1";
+            const enableP = `keyword monitor ${primaryName},${pMode},0x0,${pScale}`;
+            const enableS = `keyword monitor ${secondaryName},${sMode},auto,1${mode === "mirror" ? `,mirror,${primaryName}` : ""}`;
+            if (mode === "secondary")
+                msgs.push(enableS, `keyword monitor ${primaryName},disable`);
+            else if (mode === "primary")
+                msgs.push(enableP, `keyword monitor ${secondaryName},disable`);
+            else
+                msgs.push(enableP, enableS);
         }
 
-        if (msgs.length > 0)
-            Hypr.extras.batchMessage(msgs);
-
+        Hypr.extras.batchMessage(msgs);
         refreshTimer.restart();
     }
 
     Component.onCompleted: refresh()
 
     Timer {
-        id: scrollCooldownTimer
-        interval: 250
-        repeat: false
+        id: stepCooldown
+        interval: 500
     }
 
+    // Gives up waiting for Hyprland to confirm the requested mode
     Timer {
-        id: scrollApplyTimer
-        interval: 400
-        repeat: false
+        id: settleTimer
+        interval: 3000
         onTriggered: {
-            if (root.pendingMode.length > 0 && root.pendingMode !== root.activeMode) {
-                const mode = root.pendingMode;
-                root.pendingMode = "";
-                root.applyMode(mode);
-            } else {
-                root.pendingMode = "";
-            }
+            root.requestedMode = "";
+            root.refresh();
         }
     }
 
@@ -237,14 +175,16 @@ Singleton {
             const n = event.name;
             if (n === "monitoradded" || n === "monitoraddedv2" || n === "monitorremoved" || n === "monitorremovedv2" || n === "configreloaded")
                 refreshTimer.restart();
+            // A mirror can't be set up until its source monitor is back, so re-send the rules
+            if ((n === "monitoradded" || n === "monitoraddedv2") && root.requestedMode.length > 0)
+                root.applyMode(root.requestedMode);
         }
     }
 
     Connections {
         target: Hypr.monitors
         function onValuesChanged(): void {
-            if (!scrollApplyTimer.running)
-                refreshTimer.restart();
+            refreshTimer.restart();
         }
     }
 
@@ -290,8 +230,6 @@ Singleton {
                     root.primaryName = primary ? primary.name : "";
                     root.secondaryName = secondary ? secondary.name : "";
                     root.primaryIsLaptop = isLaptop;
-                    root.primaryDisabled = primary ? !!primary.disabled : false;
-                    root.secondaryDisabled = secondary ? !!secondary.disabled : false;
 
                     if (primary && secondary) {
                         let detected = "extend";
@@ -299,12 +237,14 @@ Singleton {
                             detected = "secondary";
                         else if (secondary.disabled && !primary.disabled)
                             detected = "primary";
-                        else if ((primary.mirrorOf && primary.mirrorOf !== "none") || (secondary.mirrorOf && secondary.mirrorOf !== "none"))
+                        else if (root.isMirror(primary) || root.isMirror(secondary))
                             detected = "mirror";
 
                         root.activeMode = detected;
-                        if (!scrollApplyTimer.running)
-                            root.currentMode = detected;
+                        if (root.requestedMode === detected) {
+                            root.requestedMode = "";
+                            settleTimer.stop();
+                        }
                     }
                 } catch (e) {
                     console.warn("Displays: failed to parse hyprctl monitors:", e);
