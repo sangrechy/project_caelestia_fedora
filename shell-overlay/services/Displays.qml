@@ -22,6 +22,7 @@ Singleton {
     readonly property string currentMode: requestedMode || activeMode
 
     property var bestModesByOutput: ({})
+    property var scalesByOutput: ({})
 
     readonly property string modeLabel: {
         switch (currentMode) {
@@ -76,6 +77,13 @@ Singleton {
         return bestModesByOutput[name] || "preferred";
     }
 
+    function scaleFor(name: string, fallbackAuto: bool): string {
+        const s = scalesByOutput[name];
+        if (s !== undefined && s > 0)
+            return String(s);
+        return fallbackAuto ? "auto" : "1";
+    }
+
     function isMirror(m: var): bool {
         return m.mirrorOf !== undefined && String(m.mirrorOf) !== "none" && String(m.mirrorOf) !== "-1";
     }
@@ -99,13 +107,16 @@ Singleton {
     function applyMode(mode: string): void {
         const pMode = bestModeFor(primaryName);
         const sMode = bestModeFor(secondaryName);
+        const pScale = scaleFor(primaryName, primaryIsLaptop);
+        const sScale = scaleFor(secondaryName, false);
         const msgs = [];
 
         // Enable what the mode needs first, then disable what it doesn't
         if (Hypr.usingLua) {
-            const pScale = primaryIsLaptop ? '"auto"' : "1";
-            const enableP = `eval hl.monitor({ output = "${primaryName}", mode = "${pMode}", position = "0x0", scale = ${pScale}, disabled = false, mirror = "" })`;
-            const enableS = `eval hl.monitor({ output = "${secondaryName}", mode = "${sMode}", position = "auto", scale = 1, disabled = false, mirror = "${mode === "mirror" ? primaryName : ""}" })`;
+            const pScaleLua = pScale === "auto" ? '"auto"' : pScale;
+            const sScaleLua = sScale === "auto" ? '"auto"' : sScale;
+            const enableP = `eval hl.monitor({ output = "${primaryName}", mode = "${pMode}", position = "0x0", scale = ${pScaleLua}, disabled = false, mirror = "" })`;
+            const enableS = `eval hl.monitor({ output = "${secondaryName}", mode = "${sMode}", position = "auto", scale = ${sScaleLua}, disabled = false, mirror = "${mode === "mirror" ? primaryName : ""}" })`;
             if (mode === "secondary")
                 msgs.push(enableS, `eval hl.monitor({ output = "${primaryName}", disabled = true })`);
             else if (mode === "primary")
@@ -113,9 +124,8 @@ Singleton {
             else
                 msgs.push(enableP, enableS);
         } else {
-            const pScale = primaryIsLaptop ? "auto" : "1";
             const enableP = `keyword monitor ${primaryName},${pMode},0x0,${pScale}`;
-            const enableS = `keyword monitor ${secondaryName},${sMode},auto,1${mode === "mirror" ? `,mirror,${primaryName}` : ""}`;
+            const enableS = `keyword monitor ${secondaryName},${sMode},auto,${sScale}${mode === "mirror" ? `,mirror,${primaryName}` : ""}`;
             if (mode === "secondary")
                 msgs.push(enableS, `keyword monitor ${primaryName},disable`);
             else if (mode === "primary")
@@ -153,9 +163,9 @@ Singleton {
             const n = event.name;
             if (n === "monitoradded" || n === "monitoraddedv2" || n === "monitorremoved" || n === "monitorremovedv2" || n === "configreloaded")
                 refreshTimer.restart();
-            // A mirror can't be set up until its source monitor is back, so re-send the rules
-            if ((n === "monitoradded" || n === "monitoraddedv2") && root.requestedMode.length > 0)
-                root.applyMode(root.requestedMode);
+            // A mirror can't be set up until its source monitor is back, so re-send once
+            if (n === "monitoraddedv2" && root.requestedMode === "mirror")
+                root.applyMode("mirror");
         }
     }
 
@@ -188,13 +198,17 @@ Singleton {
                     const raw = JSON.parse(text);
                     const list = raw.filter(m => m && m.name && !m.name.startsWith("FALLBACK") && !m.name.startsWith("HEADLESS"));
 
-                    const cache = Object.assign({}, root.bestModesByOutput);
+                    const modeCache = Object.assign({}, root.bestModesByOutput);
+                    const scaleCache = Object.assign({}, root.scalesByOutput);
                     for (let i = 0; i < list.length; i++) {
                         const best = root.pickBestMode(list[i].availableModes);
                         if (best.length > 0)
-                            cache[list[i].name] = best;
+                            modeCache[list[i].name] = best;
+                        if (!list[i].disabled && list[i].scale > 0)
+                            scaleCache[list[i].name] = list[i].scale;
                     }
-                    root.bestModesByOutput = cache;
+                    root.bestModesByOutput = modeCache;
+                    root.scalesByOutput = scaleCache;
 
                     let primary = null;
                     let secondary = null;
