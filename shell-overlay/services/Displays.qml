@@ -10,8 +10,6 @@ import qs.services
 Singleton {
     id: root
 
-    readonly property var modes: ["primary", "extend", "mirror", "secondary"]
-
     property string primaryName: ""
     property string secondaryName: ""
     property bool primaryIsLaptop: false
@@ -87,21 +85,6 @@ Singleton {
             probeProc.running = true;
     }
 
-    // One option per call, clamped at both ends (no wrap), like Tabs.
-    // direction: 1 = next, -1 = previous. A short cooldown stops a fast touchpad
-    // from racing through every option.
-    function step(direction: int): void {
-        if (!hasMultiple || stepCooldown.running)
-            return;
-
-        const next = Math.max(0, Math.min(modes.length - 1, modes.indexOf(currentMode) + direction));
-        if (modes[next] === currentMode)
-            return;
-
-        stepCooldown.restart();
-        setMode(modes[next]);
-    }
-
     // Applies instantly. Every call sends the full declarative rule set for the
     // mode, so it does not depend on which mode was active before.
     function setMode(mode: string): void {
@@ -146,11 +129,6 @@ Singleton {
     }
 
     Component.onCompleted: refresh()
-
-    Timer {
-        id: stepCooldown
-        interval: 500
-    }
 
     // Gives up waiting for Hyprland to confirm the requested mode
     Timer {
